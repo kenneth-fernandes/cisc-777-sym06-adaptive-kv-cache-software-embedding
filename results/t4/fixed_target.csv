@@ -1,0 +1,13 @@
+strategy,model,target,reached_tokens,delivered,final_nbits,ends,full_precision_tokens,full_precision_at_delivery,n_switches,storage_gb,quantized_gb,materialized_gb,status
+always-FP16,Phi-3.5-mini-instruct,16896,10240,False,16,FP16,10240,10240,0,4.2657,4.2657,0.0,OOM
+always-INT8,Phi-3.5-mini-instruct,16896,16896,True,8,INT8,0,0,0,3.5641,3.5641,0.0,ok
+always-INT4,Phi-3.5-mini-instruct,16896,16896,True,4,INT4,0,0,0,1.9032,1.9032,0.0,ok
+adaptive,Phi-3.5-mini-instruct,16896,16896,True,4,INT4,7168,0,2,1.9032,1.9032,0.0,ok
+always-FP16,Llama-3.2-3B,29696,21504,False,16,FP16,21504,21504,0,2.4705,2.4705,0.0,OOM
+always-INT8,Llama-3.2-3B,29696,29696,True,8,INT8,0,0,0,1.8093,1.8093,0.0,ok
+always-INT4,Llama-3.2-3B,29696,29696,True,4,INT4,0,0,0,0.9579,0.9579,0.0,ok
+adaptive,Llama-3.2-3B,29696,29696,True,4,INT4,14336,0,2,0.9579,0.9579,0.0,ok
+always-FP16,Qwen2.5-3B,48128,36864,False,16,FP16,36864,36864,0,1.3602,1.3602,0.0,OOM
+always-INT8,Qwen2.5-3B,48128,48128,True,8,INT8,0,0,0,0.9425,0.9425,0.0,ok
+always-INT4,Qwen2.5-3B,48128,48128,True,4,INT4,0,0,0,0.499,0.499,0.0,ok
+adaptive,Qwen2.5-3B,48128,48128,True,4,INT4,12288,0,1,0.499,0.499,0.0,ok

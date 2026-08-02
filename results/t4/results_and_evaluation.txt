@@ -1,0 +1,374 @@
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  1 · EVALUATION OBJECTIVE
+  what is being tested, stated before the experiment ran
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+     The system under evaluation is AdaptiveKVCache: a KV cache that
+     re-encodes itself to a lower precision while the model is
+     mid-generation, triggered by memory pressure rather than by a fixed
+     schedule. The evaluation asks whether that is (a) mechanically
+     possible without a second copy of the cache, (b) worth doing, and (c)
+     predictable in advance.
+
+  ╭──────┬─────────────────────────────────┬─────────────────────────────────╮
+  │      │ hypothesis                      │ pass condition                  │
+  ├──────┼─────────────────────────────────┼─────────────────────────────────┤
+  │   H1 │ A live KV cache can be          │ peak extra memory < 10% of      │
+  │      │ re-encoded to a lower precision │ cache size, on every model      │
+  │      │ using extra memory proportional │                                 │
+  │      │ to one batch of blocks, not to  │                                 │
+  │      │ the size of the cache.          │                                 │
+  │   H2 │ Memory-triggered adaptation     │ adaptive reach > 2x             │
+  │      │ reaches materially more context │ always-FP16, on every model     │
+  │      │ than fixed full precision on    │                                 │
+  │      │ the same hardware.              │                                 │
+  │   H3 │ Adaptation matches the reach of │ adaptive >= 0.9x always-INT4    │
+  │      │ the most aggressive fixed       │ reach AND > 0 full-precision    │
+  │      │ precision while retaining full  │ tokens                          │
+  │      │ precision over the early        │                                 │
+  │      │ context.                        │                                 │
+  │   H4 │ Deployable context is           │ leave-one-out mean absolute     │
+  │      │ predictable from a model's      │ error < 10%                     │
+  │      │ configuration alone, across     │                                 │
+  │      │ architectures, without          │                                 │
+  │      │ per-model fitting.              │                                 │
+  │   H0 │ Null: precision adaptation      │ rejected if any hypothesis      │
+  │      │ confers no benefit -- a single  │ above holds                     │
+  │      │ fixed configuration is best     │                                 │
+  │      │ under every condition.          │                                 │
+  ╰──────┴─────────────────────────────────┴─────────────────────────────────╯
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  2 · EXPERIMENTAL SETUP
+  everything needed to reproduce the run
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+── hardware and software ─────────────────────────────────────────────────────
+  GPU                Tesla T4 (Turing SM75), 15.6 GB, 40 SMs
+  INT4 tensor cores  present in silicon but not reachable from PyTorch/Triton
+  system RAM         13.6 GB
+  PyTorch            2.11.0+cu128
+  Transformers       4.46.3 (pinned)
+  driver             580.82.07
+  random seed        0
+
+── models under test ─────────────────────────────────────────────────────────
+  ╭──────────┬───────────┬────────┬──────────┬──────────┬──────────┬─────────╮
+  │ model    │ attention │ layers │ kv-heads │ head dim │ KV/token │ weights │
+  ├──────────┼───────────┼────────┼──────────┼──────────┼──────────┼─────────┤
+  │   Phi-3. │ MHA       │     32 │       32 │       96 │   384 KB │ 7.64 GB │
+  │   5-mini │           │        │          │          │          │         │
+  │   -instr │           │        │          │          │          │         │
+  │   uct    │           │        │          │          │          │         │
+  │   Llama- │ GQA       │     28 │        8 │      128 │   112 KB │ 6.43 GB │
+  │   3.2-3B │           │        │          │          │          │         │
+  │   Qwen2. │ GQA       │     36 │        2 │      128 │    36 KB │ 6.17 GB │
+  │   5-3B   │           │        │          │          │          │         │
+  ╰──────────┴───────────┴────────┴──────────┴──────────┴──────────┴─────────╯
+
+── parameters and assumptions ────────────────────────────────────────────────
+  block_size          128 tokens per quantized block
+  quantization        asymmetric min/max; keys per-channel, values per-token
+                      (KIVI)
+  scale dtype         fp32 (fp16 underflows the degenerate-block guard)
+  trigger_tokens      4,096 -- shrink while this many tokens still fit
+  reserve_bytes       0.8 GB held back for activations and fragmentation
+  quality_floor       Phi-3.5-mini-instruct INT4 · Llama-3.2-3B INT4 ·
+                      Qwen2.5-3B INT4
+  cooldown_tokens     2,048 minimum between rescues (anti-thrash), overridden
+                      when headroom reaches zero
+  check_every         256 tokens between memory checks
+  switch group        up to 32 blocks per batch, auto-reduced to fit the
+                      budget
+  switch budget       half of currently-free memory
+  decoding            greedy, batch size 1
+  prompt              repeated seed text, 1024-token chunks (preset 'fast')
+  capacity repeats    1 per configuration
+  throughput repeats  3 per configuration, median reported
+  perplexity context  2,048 tokens, stride 512
+
+     Assumptions: (1) the cache is grown by feeding text rather than by
+     sampling, because it reaches the memory wall far faster in wall-clock
+     time while exercising the identical storage and rescue code paths; (2)
+     ballast is reserved to bring the wall within a few minutes -- the
+     physics is unchanged, the effective card is simply smaller; (3) greedy
+     decoding, no beam search.
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  3 · EVALUATION METRICS
+  what was measured, how, and why it is the right thing to measure
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  ╭────────────────────────┬────────────────────────┬────────────────────────╮
+  │ metric                 │ definition             │ why this metric        │
+  ├────────────────────────┼────────────────────────┼────────────────────────┤
+  │   reached_tokens       │ context length at      │ the capability the     │
+  │                        │ which the run raised   │ system exists to       │
+  │                        │ OOM                    │ extend                 │
+  │   full_precision_token │ tokens stored at FP16  │ HISTORICAL, not a      │
+  │   s                    │ before the first       │ property of the        │
+  │                        │ rescue                 │ delivered cache -- see │
+  │                        │                        │ full_precision_at_deli │
+  │                        │                        │ very                   │
+  │   full_precision_at_de │ tokens still at FP16   │ the honest form of the │
+  │   livery               │ when the target was    │ above, and what H3's   │
+  │                        │ met                    │ second clause requires │
+  │   materialized_bytes   │ dequantized copies     │ separates a real       │
+  │                        │ held BETWEEN forward   │ layout effect from     │
+  │                        │ passes                 │ caching the FP16       │
+  │                        │                        │ reconstruction         │
+  │   peak_extra_bytes     │ peak allocation during │ tests H1 directly --   │
+  │                        │ a rescue, minus the    │ the enabling property  │
+  │                        │ pre-rescue baseline    │                        │
+  │   switch_ms            │ wall-clock duration of │ the latency cost a     │
+  │                        │ one re-encode          │ user would feel        │
+  │   monitor_us           │ mean time per memory   │ the steady-state       │
+  │                        │ check                  │ overhead of being      │
+  │                        │                        │ adaptive at all        │
+  │   storage_bytes        │ resident cache size,   │ what actually sets     │
+  │                        │ excluding transients   │ deployable context     │
+  │   prediction error     │ (measured - predicted) │ tests H4; reported     │
+  │                        │ / predicted            │ leave-one-out, not     │
+  │                        │                        │ in-sample              │
+  ╰────────────────────────┴────────────────────────┴────────────────────────╯
+
+     Accuracy IS measured in this run: 9 teacher-forced perplexity
+     measurements across 3 model(s), each scored through the real cache at
+     the precision under test, and the quality floor is derived from them
+     rather than hard-coded. Perplexity is reported as a percentage cost
+     against full precision, which is the form the admissibility budget
+     applies to. Task-level accuracy (retrieval, long-document QA) is still
+     NOT measured -- that remains a limitation.
+     storage_bytes is reported rather than peak allocated memory, because
+     peak also contains a transient the stock attention path forces and a
+     fused kernel would remove. Reporting peak would understate the storage
+     saving.
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  4 · BASELINES AND COMPARISONS
+  what the method is measured against, and why those are fair
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  ╭─────────────────┬───────────────────────────┬────────────────────────────╮
+  │ baseline        │ what it does              │ why it is included         │
+  ├─────────────────┼───────────────────────────┼────────────────────────────┤
+  │   always-FP16   │ no quantization at all    │ the status quo: what       │
+  │                 │                           │ happens today              │
+  │   always-INT8   │ fixed half precision from │ the standard               │
+  │                 │ token 0                   │ static-quantization        │
+  │                 │                           │ approach (KVQuant, KIVI,   │
+  │                 │                           │ QServe)                    │
+  │   always-INT4   │ fixed quarter precision   │ the STRONGEST baseline --  │
+  │                 │ from token 0              │ same final format adaptive │
+  │                 │                           │ reaches                    │
+  │   naive re-pack │ re-encode by building a   │ the obvious implementation │
+  │                 │ second cache              │ of the rescue; costs ~1.5x │
+  │                 │                           │ cache size                 │
+  ╰─────────────────┴───────────────────────────┴────────────────────────────╯
+
+     always-INT4 is the baseline that matters. Adaptive ENDS at INT4, so
+     comparing it only against FP16 and INT8 would flatter it -- those are
+     strategies that never reach its own final precision. Including
+     always-INT4 is what makes the comparison capable of showing adaptive
+     to be worse.
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  5 · RESULTS
+  headline numbers across every model
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  ╭─────────────┬────────┬─────────┬─────────┬───────────┬────────┬──────────╮
+  │ model       │  reach │ vs FP16 │ vs INT4 │ full prec │ rescue │ of cache │
+  ├─────────────┼────────┼─────────┼─────────┼───────────┼────────┼──────────┤
+  │   Phi-3.5-m │ 35,840 │   3.18x │   0.97x │     7,168 │ 102 MB │     2.6% │
+  │   ini-instr │        │         │         │           │        │          │
+  │   uct       │        │         │         │           │        │          │
+  │   Llama-3.2 │ 46,080 │   2.05x │   0.82x │    14,336 │  34 MB │     2.3% │
+  │   -3B       │        │         │         │           │        │          │
+  │   Qwen2.5-3 │ 71,680 │   1.89x │   0.95x │    12,288 │   7 MB │     1.0% │
+  │   B         │        │         │         │           │        │          │
+  ╰─────────────┴────────┴─────────┴─────────┴───────────┴────────┴──────────╯
+
+     'rescue' is the peak extra memory one re-encode needed, and 'of cache'
+     the same figure as a share of the cache it was re-encoding. Those two
+     columns test H1 directly: a naive implementation would read close to
+     150%.
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  6 · ANALYSIS OF RESULTS
+  does the evidence support each pre-registered hypothesis?
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  ╭──────┬──────────────┬────────────────────────────────────────────────────╮
+  │      │ verdict      │ evidence                                           │
+  ├──────┼──────────────┼────────────────────────────────────────────────────┤
+  │   H1 │ SUPPORTED    │ worst rescue used 2.6% of the cache (range         │
+  │      │              │ 1.0-2.6%)                                          │
+  │   H2 │ REJECTED     │ adaptive reached 1.89-3.18x always-FP16            │
+  │   H3 │ REJECTED     │ 0.82-0.97x the reach of always-INT4, keeping       │
+  │      │              │ 7,168-14,336 tokens at full precision              │
+  │   H4 │ REJECTED     │ leave-one-out mean 15.4%; worst model Qwen2.5-3B   │
+  │      │              │ at 26.0% (threshold was 10%)                       │
+  │   H0 │ NOT REJECTED │ no benefit hypothesis held (H2, H3 all failed); H1 │
+  │      │              │ concerns the cost of the mechanism, not the value  │
+  │      │              │ of the policy, so it cannot reject this null       │
+  ╰──────┴──────────────┴────────────────────────────────────────────────────╯
+
+  ╭─ WHAT THE NUMBERS MEAN ──────────────────────────────────────────────────╮
+  │ The central trade-off: adaptation costs 3-18% of the reach always-INT4   │
+  │ achieves, and buys                                                       │
+  │ 7,168-14,336 tokens of full precision that no fixed low-bit strategy can │
+  │ offer.                                                                   │
+  │ Neither fixed strategy scores on both axes.                              │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  7 · ERROR AND FAILURE ANALYSIS
+  cases where the method underperformed, and why
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  ╭─────────────────┬──────────────────┬──────────────────┬──────────────────╮
+  │ model           │ failure          │ magnitude        │ likely cause     │
+  ├─────────────────┼──────────────────┼──────────────────┼──────────────────┤
+  │   Phi-3.5-mini- │ reach shortfall  │ 2.8% (1,024      │ memory freed by  │
+  │   instruct      │ vs always-INT4   │ tokens)          │ a rescue is      │
+  │                 │                  │                  │ fragmented, so   │
+  │                 │                  │                  │ the allocator    │
+  │                 │                  │                  │ cannot fully     │
+  │                 │                  │                  │ reuse it         │
+  │   Phi-3.5-mini- │ long rescue      │ 603 ms           │ re-encode time   │
+  │   instruct      │ pause            │                  │ scales with      │
+  │                 │                  │                  │ cache size; a    │
+  │                 │                  │                  │ multi-GB cache   │
+  │                 │                  │                  │ is a noticeable  │
+  │                 │                  │                  │ stall            │
+  │   Llama-3.2-3B  │ reach shortfall  │ 18.2% (10,240    │ memory freed by  │
+  │                 │ vs always-INT4   │ tokens)          │ a rescue is      │
+  │                 │                  │                  │ fragmented, so   │
+  │                 │                  │                  │ the allocator    │
+  │                 │                  │                  │ cannot fully     │
+  │                 │                  │                  │ reuse it         │
+  │   Qwen2.5-3B    │ reach shortfall  │ 5.4% (4,096      │ memory freed by  │
+  │                 │ vs always-INT4   │ tokens)          │ a rescue is      │
+  │                 │                  │                  │ fragmented, so   │
+  │                 │                  │                  │ the allocator    │
+  │                 │                  │                  │ cannot fully     │
+  │                 │                  │                  │ reuse it         │
+  │   Qwen2.5-3B    │ capacity         │ 26.0% error      │ the fixed BASE   │
+  │                 │ prediction fails │                  │ term is a large  │
+  │                 │ when held out    │                  │ share of free    │
+  │                 │                  │                  │ memory when the  │
+  │                 │                  │                  │ cache is small,  │
+  │                 │                  │                  │ so BASE error    │
+  │                 │                  │                  │ dominates        │
+  ╰─────────────────┴──────────────────┴──────────────────┴──────────────────╯
+
+     A structural failure worth recording even though it did not fire here:
+     the rescue is one-way. Precision discarded on the way down does not
+     return, so a workload that frees memory later cannot recover the
+     fidelity it gave up.
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  8 · COMPARISON WITH ALTERNATIVES
+  when this method wins, ties, and loses
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  ╭────────────────────────────┬────────────────┬────────────────────────────╮
+  │ alternative                │ verdict        │ reasoning                  │
+  ├────────────────────────────┼────────────────┼────────────────────────────┤
+  │   Truncate the prompt      │ better         │ discards tokens outright;  │
+  │                            │                │ this keeps every token and │
+  │                            │                │ stores it more compactly   │
+  │   Evict tokens (H2O,       │ different axis │ orthogonal: eviction       │
+  │   StreamingLLM)            │                │ chooses WHICH tokens       │
+  │                            │                │ survive, this chooses HOW  │
+  │                            │                │ they are stored.           │
+  │                            │                │ Composable.                │
+  │   Static INT8 (KVQuant,    │ mixed          │ reaches 1.89-3.18x the     │
+  │   KIVI, QServe)            │                │ always-FP16 wall. Static   │
+  │                            │                │ INT8 is preferable         │
+  │                            │                │ whenever the required      │
+  │                            │                │ context is known to fit at │
+  │                            │                │ INT8, because it never     │
+  │                            │                │ pauses to rescue           │
+  │   Static INT4              │ worse on reach │ 3-18% less reach than      │
+  │                            │                │ starting at INT4. Whether  │
+  │                            │                │ that buys anything depends │
+  │                            │                │ on the delivered           │
+  │                            │                │ precision, not on tokens   │
+  │                            │                │ that were full precision   │
+  │                            │                │ earlier and were           │
+  │                            │                │ re-encoded since           │
+  │   Offline importance       │ different axis │ decided before generation; │
+  │   (MiKV, ZipCache)         │                │ neither reacts to runtime  │
+  │                            │                │ memory pressure            │
+  ╰────────────────────────────┴────────────────┴────────────────────────────╯
+
+  ╭─ WHEN TO REACH FOR IT ───────────────────────────────────────────────────╮
+  │ USE THIS when context growth is unpredictable and running out of memory  │
+  │ is a                                                                     │
+  │ failure the workload cannot tolerate -- long-document ingest, agent      │
+  │ loops,                                                                   │
+  │ growing chat sessions.                                                   │
+  │                                                                          │
+  │ DO NOT USE THIS when the context length is known in advance: pick the    │
+  │ fixed                                                                    │
+  │ precision that fits and avoid the rescue pause entirely. Aggressive-GQA  │
+  │ models                                                                   │
+  │ may never approach their memory wall at all, making adaptation           │
+  │ unnecessary.                                                             │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  9 · LIMITATIONS OF THE EVALUATION
+  weaknesses of the study itself, not of the system
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  ╭────────────────────────────────────┬─────────────────────────────────────╮
+  │ limitation                         │ impact on the conclusions           │
+  ├────────────────────────────────────┼─────────────────────────────────────┤
+  │   single GPU type                  │ all measurements on one Tesla T4;   │
+  │                                    │ no cross-device validation, so      │
+  │                                    │ device-transfer of the capacity     │
+  │                                    │ rule is untested                    │
+  │   three models                     │ an 11x KV span, but all 1.5-4B      │
+  │                                    │ decoder-only transformers; no MoE,  │
+  │                                    │ no encoder-decoder, no larger scale │
+  │   quality measured, but narrowly   │ perplexity was measured through the │
+  │                                    │ real cache and the floor derived    │
+  │                                    │ from it, so the constraint is       │
+  │                                    │ validated rather than assumed. But  │
+  │                                    │ perplexity is not a task score: no  │
+  │                                    │ retrieval or long-document          │
+  │                                    │ benchmark was run. Measured at      │
+  │                                    │ 2,048 tokens while capacity claims  │
+  │                                    │ run to 75,776 -- a 37x              │
+  │                                    │ extrapolation over exactly the      │
+  │                                    │ range where quantization error      │
+  │                                    │ compounds through attention.        │
+  │   1 run per configuration          │ no repeats, so no error bars. OOM   │
+  │                                    │ points are deterministic enough to  │
+  │                                    │ be stable, but timing figures are   │
+  │                                    │ single samples -- and the           │
+  │                                    │ fragmentation explanation offered   │
+  │                                    │ for the reach shortfall is          │
+  │                                    │ precisely the mechanism that makes  │
+  │                                    │ a single OOM point unstable         │
+  │   synthetic memory pressure        │ ballast shrinks the effective card  │
+  │                                    │ so the wall arrives quickly. The    │
+  │                                    │ physics is unchanged, but real      │
+  │                                    │ workloads also contend with         │
+  │                                    │ fragmentation from other            │
+  │                                    │ allocations                         │
+  │   prefill-driven growth            │ the cache is grown by feeding text, │
+  │                                    │ not by sampling. Storage and rescue │
+  │                                    │ paths are identical, but end-to-end │
+  │                                    │ decode throughput is not measured   │
+  │   capacity rule fitted on the same │ the in-sample error is a fit        │
+  │   models                           │ quality. Leave-one-out is reported  │
+  │                                    │ instead, but with three models that │
+  │                                    │ is a weak generalization test       │
+  │   batch size 1 only                │ batching changes the memory balance │
+  │                                    │ substantially and was not varied    │
+  ╰────────────────────────────────────┴─────────────────────────────────────╯

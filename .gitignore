@@ -1,0 +1,32 @@
+/knowledge
+/requirements
+
+__pycache__/
+*.py[cod]
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+
+.venv/
+venv/
+env/
+
+.ipynb_checkpoints/
+
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+.DS_Store
+.vscode/
+.idea/
+
+# Local scratch. Measured results under results/ are committed on purpose.
+scratch/
+*.log
+
+# Fetched or produced by docs/build_pdf.sh. DESIGN.pdf itself is committed.
+docs/mermaid.min.js
+docs/.build_*

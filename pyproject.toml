@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kvlab"
+# Keep in step with kvlab.__version__ in src/kvlab/__init__.py.
+version = "1.0.1"
+description = "Adaptive KV-Cache: memory-triggered precision selection"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Kenneth Peter Fernandes" }]
+
+# transformers is pinned because the `Cache` interface this plugs into was
+# restructured after 4.46; see the notebook's setup cell.
+dependencies = [
+    "torch",
+    "transformers==4.46.3",
+    "accelerate",
+    "pandas",
+    "psutil",
+]
+
+[project.optional-dependencies]
+# Real prose for the accuracy measurement. Without these, corpus.py falls back to
+# generated text and the quality verdict is indicative only.
+corpus = ["datasets", "certifi"]
+# Only the notebook needs these -- the figure and a local Jupyter kernel.
+notebook = ["matplotlib", "jupyter"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

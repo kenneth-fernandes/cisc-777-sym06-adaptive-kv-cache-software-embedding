@@ -1,0 +1,10 @@
+nbits,perplexity,vs_fp16_pct,admissible,model,trustworthy
+16,7.6117,0.0,True,Phi-3.5-mini-instruct,True
+8,7.612,0.0,True,Phi-3.5-mini-instruct,True
+4,7.7041,1.21,True,Phi-3.5-mini-instruct,True
+16,7.406,0.0,True,Llama-3.2-3B,True
+8,7.4071,0.01,True,Llama-3.2-3B,True
+4,7.5321,1.7,True,Llama-3.2-3B,True
+16,7.7295,0.0,True,Qwen2.5-3B,True
+8,7.7273,-0.03,True,Qwen2.5-3B,True
+4,7.8369,1.39,True,Qwen2.5-3B,True

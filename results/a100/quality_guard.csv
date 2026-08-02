@@ -1,0 +1,4 @@
+model,floor,strict_floor,trustworthy,repetition_ratio,ppl_fp16,corpus,reasons
+Phi-3.5-mini-instruct,4,8,True,1.0,7.6113,"PG-19 (parquet mirror, emozilla/pg19)",
+Llama-3.2-3B,4,8,True,1.0,7.4066,"PG-19 (parquet mirror, emozilla/pg19)",
+Qwen2.5-3B,4,8,True,1.0,7.7296,"PG-19 (parquet mirror, emozilla/pg19)",
