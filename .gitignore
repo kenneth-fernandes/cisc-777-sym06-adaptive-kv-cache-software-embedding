@@ -27,6 +27,6 @@ env/
 scratch/
 *.log
 
-# Fetched or produced by docs/build_pdf.sh. DESIGN.pdf itself is committed.
-docs/mermaid.min.js
-docs/.build_*
+# Fetched or produced by tools/build_pdf.sh. docs/DESIGN.pdf itself is committed.
+tools/mermaid.min.js
+tools/.build_*

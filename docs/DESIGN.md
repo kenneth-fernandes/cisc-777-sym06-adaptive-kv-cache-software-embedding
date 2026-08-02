@@ -312,6 +312,12 @@ tokens; the switch group is capped at 32 blocks and reduced to fit a budget of h
 currently free memory; the quality budget is 2% perplexity. Decoding is greedy at batch
 size one. Cache growth uses a 4,096-token seed fed in 1,024-token chunks.
 
+Both committed runs used the notebook's `fast` preset, which is what sets the 1,024-token
+chunk, the 2,048-token perplexity window, one repeat per capacity point, and three per
+throughput point. The `full` preset moves those to 512, 4,096, and a larger ballast target.
+Capacity points are deterministic, so repeating them costs wall-clock and returns identical
+numbers; the repeats are spent on throughput, where the variance actually is.
+
 Each run reserves ballast so that the memory left for the cache is a function of the model
 rather than the device. The consequence must be stated plainly: it normalizes the two GPUs
 to approximately the same effective card, so the capacity results are a replication under
@@ -391,8 +397,8 @@ Source: `results/*/fixed_target.csv`.
 
 ### Answer quality
 
-Teacher-forced perplexity on PG-19 over a 4,096-token window. The cost shown is the
-increase over full precision, which is what the 2% budget applies to.
+Teacher-forced perplexity on PG-19 over a 2,048-token window at stride 512. The cost shown
+is the increase over full precision, which is what the 2% budget applies to.
 
 | Model | FP16 | INT8 | INT4 | INT4 cost, T4 | INT4 cost, A100 |
 |---|---|---|---|---|---|
@@ -556,8 +562,8 @@ or none, would make it a genuine transfer test.
 
 **Quality is perplexity only, at one context length.** No retrieval or long-document
 question-answering benchmark was run. RULER or LongBench would be the appropriate
-instruments. Perplexity is measured at 4,096 tokens while capacity claims extend to 76,800,
-an extrapolation of roughly nine to nineteen times.
+instruments. Perplexity is measured over a 2,048-token window while capacity claims extend
+to 76,800 tokens, an extrapolation of roughly six to thirty-seven times.
 
 **Two baselines specified but not executed.** A copy-based re-encoder would convert H1's
 contrast from arithmetic into measurement, and an oracle selector would bound how much of

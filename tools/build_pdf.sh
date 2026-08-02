@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerate DESIGN.pdf from DESIGN.md.
+# Regenerate docs/DESIGN.pdf from docs/DESIGN.md.
 #
 # Pandoc alone cannot draw the Mermaid diagrams, so the markdown is converted to HTML with
 # mermaid.js inlined, and headless Chrome renders the diagrams and prints the page. Chrome
@@ -7,20 +7,26 @@
 # authored against, so the PDF and the GitHub web view agree.
 #
 # The page is served over a throwaway local HTTP server rather than opened as a file://
-# URL. Chrome refuses ES module imports from file:// on CORS grounds, which silently
-# leaves every diagram as raw text in the PDF. Serving from the repository root also makes
-# the relative image paths in DESIGN.md resolve the same way they do on GitHub.
+# URL. Chrome refuses ES module imports from file:// on CORS grounds, which silently leaves
+# every diagram as raw text in the PDF.
+#
+# All build files stay in this directory so that docs/ holds only the two documents. The
+# image paths in DESIGN.md are relative to docs/, so they are rewritten to server-absolute
+# paths when the HTML is generated.
 #
 # Needs: pandoc, Google Chrome, and network access on the first run to fetch mermaid.
 set -euo pipefail
 
 cd "$(dirname "$0")"
+ROOT="$(cd .. && pwd)"
 
 CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 # The UMD bundle, deliberately not the ESM one. mermaid.esm.min.mjs lazy-imports its
 # per-diagram code from ./chunks/, so fetching that single file leaves flowcharts silently
 # unrendered. This build is self-contained.
 MERMAID_URL="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"
+SRC="$ROOT/docs/DESIGN.md"
+OUT="$ROOT/docs/DESIGN.pdf"
 PAGE=".build_page.html"
 BODY=".build_body.html"
 DOM=".build_dom.html"
@@ -28,6 +34,7 @@ trap 'rm -f "$PAGE" "$BODY" "$DOM"' EXIT
 
 command -v pandoc >/dev/null || { echo "pandoc not found"; exit 1; }
 [ -x "$CHROME" ] || { echo "Google Chrome not found at $CHROME"; exit 1; }
+[ -f "$SRC" ] || { echo "not found: $SRC"; exit 1; }
 
 # Cache the mermaid bundle next to this script so repeat builds work offline.
 if [ ! -s mermaid.min.js ]; then
@@ -37,7 +44,7 @@ fi
 
 # Fenced ```mermaid blocks become <pre class="mermaid"> so the library picks them up.
 # Everything else is ordinary pandoc markdown.
-python3 - DESIGN.md "$BODY" <<'PY'
+python3 - "$SRC" "$BODY" <<'PY'
 import html, re, subprocess, sys
 src, out = sys.argv[1], sys.argv[2]
 text = open(src).read()
@@ -52,6 +59,9 @@ body = subprocess.run(
 for i, b in enumerate(blocks):
     body = re.sub(rf"<p>MERMAIDPLACEHOLDER{i}</p>",
                   f'<pre class="mermaid">{html.escape(b)}</pre>', body)
+# DESIGN.md sits in docs/, so its "../results/..." paths are relative to there. The page is
+# served from tools/, so make them absolute against the server root instead.
+body = body.replace('src="../', 'src="/').replace('href="../', 'href="/')
 open(out, "w").write(body)
 PY
 
@@ -83,23 +93,21 @@ $(cat "$BODY")
 </script></body></html>
 HTML
 
-OUT="$PWD/DESIGN.pdf"
 PORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')
-
-python3 -m http.server "$PORT" --bind 127.0.0.1 --directory .. >/dev/null 2>&1 &
+python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$ROOT" >/dev/null 2>&1 &
 SERVER=$!
 trap 'rm -f "$PAGE" "$BODY" "$DOM"; kill $SERVER 2>/dev/null || true' EXIT
 
+URL="http://127.0.0.1:$PORT/tools/$PAGE"
 for _ in $(seq 1 50); do
-  curl -fsS "http://127.0.0.1:$PORT/docs/$PAGE" -o /dev/null 2>/dev/null && break
+  curl -fsS "$URL" -o /dev/null 2>/dev/null && break
   sleep 0.1
 done
 
-URL="http://127.0.0.1:$PORT/docs/$PAGE"
-EXPECTED=$(grep -c '^```mermaid' DESIGN.md)
+EXPECTED=$(grep -c '^```mermaid' "$SRC")
 
 # Render once and inspect the resulting DOM. A diagram that fails to render leaves its
-# source as text, which is easy to miss in a 9-page PDF, so this is checked before the
+# source as text, which is easy to miss in a 22-page PDF, so this is checked before the
 # PDF is written rather than after.
 "$CHROME" --headless --disable-gpu --no-sandbox \
   --virtual-time-budget=30000 --dump-dom "$URL" > "$DOM" 2>/dev/null

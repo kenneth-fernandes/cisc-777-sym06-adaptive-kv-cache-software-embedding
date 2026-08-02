@@ -40,8 +40,8 @@ This README is the summary and the starting point.
 ├── pyproject.toml          packaging and pinned dependencies
 ├── docs/
 │   ├── DESIGN.md           the full design and evaluation write-up
-│   ├── DESIGN.pdf          the same document, rendered
-│   └── build_pdf.sh        regenerates the PDF from the markdown
+│   └── DESIGN.pdf          the same document, rendered
+├── tools/build_pdf.sh      regenerates DESIGN.pdf from DESIGN.md
 ├── src/kvlab/              the library, eleven modules
 ├── tests/selftest.py       201 checks, CPU or GPU, no downloads
 ├── notebooks/              the two executed Colab runs
@@ -66,10 +66,38 @@ This README is the summary and the starting point.
 | `evaluation.py` | writes the paper's Results and Evaluation section from the run |
 | `__init__.py` | public exports |
 
-## Quick start
+## Execution environments
 
-The library installs from source. `src` layout, so an install is what puts `kvlab` on the
-path.
+Both runs in `results/` were executed on Google Colab, Python 3 Compute Engine backend with
+a GPU. The values below are what the run itself reported, not what Colab advertises.
+
+| | Run A | Run B |
+|---|---|---|
+| GPU | Tesla T4 | NVIDIA A100-SXM4-40GB |
+| Architecture | Turing SM75 | Ampere SM80 |
+| GPU memory | 15.6 GB, 14.4 usable | 42.4 GB, 39.0 usable |
+| Multiprocessors | 40 | 108 |
+| INT4 tensor cores | absent | present |
+| System RAM | 13.6 GB | 89.6 GB |
+| PyTorch | 2.11.0+cu128 | 2.11.0+cu128 |
+| Transformers | 4.46.3, pinned | 4.46.3, pinned |
+| Random seed | 0, applied to Python, PyTorch, CUDA | same |
+| Artifacts | `results/t4/` | `results/a100/` |
+| Notebook | `notebooks/AdaptiveKV-t4.ipynb` | `notebooks/AdaptiveKV-a100.ipynb` |
+
+The T4 is the more interesting runtime for the speed results. Turing has no INT4 tensor
+cores, so 4-bit unpacking falls back to bit-shifting. It does not affect the memory
+results, which are arithmetic.
+
+Transformers is pinned because the `Cache` interface this plugs into was restructured after
+4.46. An unpinned install will not present the same interface.
+
+## Running the test suite locally
+
+No GPU needed. Nothing is downloaded. Under a minute.
+
+Requirements: Python 3.10 or newer, and the dependencies in `pyproject.toml`. A CPU-only
+PyTorch build is fine; the suite skips the GPU-only memory assertions and says so.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
@@ -77,14 +105,55 @@ pip install -e .
 python tests/selftest.py
 ```
 
-The self-test needs no GPU and downloads nothing. It runs in under a minute and exits
-non-zero on any failure.
+`src` layout, so the editable install is what puts `kvlab` on the path. Running the file
+without installing first will fail on `import kvlab`. The suite exits non-zero if any of its
+201 checks fail.
 
-To reproduce the measurements, open either notebook in Google Colab, set
-`Runtime > Change runtime type > GPU`, and run all cells. Each notebook is self-contained:
-it writes the eleven `kvlab` modules and the test suite into the session with `%%writefile`
-cells, runs the tests as a gate, then runs the sweep. Nothing needs to be uploaded or
-cloned. A gated Hugging Face token is required for the Llama checkpoint.
+The library itself is importable the same way, if you want to use the cache rather than
+test it:
+
+```python
+from kvlab import AdaptiveKVCache, MemoryPolicy
+```
+
+## Running the notebooks
+
+The notebooks are the only way to reproduce the measurements. They are self-contained:
+each one writes the eleven `kvlab` modules and the test suite into the session with
+`%%writefile` cells, verifies all twelve files parse, runs the tests as a gate, then runs
+the sweep. Nothing needs to be uploaded or cloned, and `pip install -e .` is not involved.
+
+**Requirements**
+
+| | |
+|---|---|
+| Platform | Google Colab, Python 3 Compute Engine backend |
+| Runtime | GPU. `Runtime > Change runtime type > T4 GPU` or A100 |
+| GPU memory | 15 GB minimum, which is what a free-tier T4 provides |
+| Disk | roughly 20 GB for the three model checkpoints |
+| Hugging Face | an account, plus accepted terms for `meta-llama/Llama-3.2-3B` |
+| Google Drive | optional, only to cache weights between sessions |
+
+**Steps**
+
+1. Open `notebooks/AdaptiveKV-t4.ipynb` in Colab.
+2. Set `Runtime > Change runtime type > GPU`. Cell 1 asserts a GPU is attached and stops
+   the run if not.
+3. Run all cells, in order. Do not run cells individually. Every `%%writefile` cell has to
+   execute or the verify step will report the missing file and stop.
+4. When prompted, allow the Drive mount, or dismiss it. If Drive is not mounted the models
+   download to the session instead and are re-downloaded next time.
+5. Authenticate to Hugging Face when the Llama checkpoint is requested. A gated model that
+   fails to load is skipped rather than fatal, so the sweep continues on the other two
+   models with a narrower KV spread.
+
+The sweep runs three models against four strategies, growing the cache until the GPU
+genuinely runs out of memory each time. Expect roughly 25 minutes on the default `fast`
+preset. Setting `PRESET = 'full'` in the sweep cell raises it to roughly 90 minutes; it
+changes the scale, not the method.
+
+Results are written to CSV in the session and printed inline. The committed copies under
+`results/` are from the two runs described above.
 
 ## Results at a glance
 
@@ -142,7 +211,9 @@ The two notebooks have byte-identical cell sources. They differ only in the
 `metadata.colab.gpuType` field and in their saved outputs.
 
 `docs/DESIGN.pdf` is generated from `docs/DESIGN.md`. After editing the markdown, run
-`docs/build_pdf.sh` rather than editing the PDF.
+`tools/build_pdf.sh` rather than editing the PDF. The script refuses to write the PDF
+unless every Mermaid diagram rendered, because a diagram that fails leaves its source as
+plain text and that is easy to miss.
 
 ## AI usage
 
