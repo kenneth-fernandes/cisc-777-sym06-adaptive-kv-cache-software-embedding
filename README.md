@@ -131,21 +131,24 @@ the sweep. Nothing needs to be uploaded or cloned, and `pip install -e .` is not
 | Runtime | GPU. `Runtime > Change runtime type > T4 GPU` or A100 |
 | GPU memory | 15 GB minimum, which is what a free-tier T4 provides |
 | Disk | roughly 20 GB for the three model checkpoints |
-| Hugging Face | an account, plus accepted terms for `meta-llama/Llama-3.2-3B` |
+| Hugging Face | a token in Colab Secrets as `HF_TOKEN`, with accepted terms for `meta-llama/Llama-3.2-3B` |
 | Google Drive | optional, only to cache weights between sessions |
 
 **Steps**
 
-1. Open `notebooks/AdaptiveKV-t4.ipynb` in Colab.
-2. Set `Runtime > Change runtime type > GPU`. Cell 1 asserts a GPU is attached and stops
-   the run if not.
-3. Run all cells, in order. Do not run cells individually. Every `%%writefile` cell has to
-   execute or the verify step will report the missing file and stop.
-4. When prompted, allow the Drive mount, or dismiss it. If Drive is not mounted the models
-   download to the session instead and are re-downloaded next time.
-5. Authenticate to Hugging Face when the Llama checkpoint is requested. A gated model that
-   fails to load is skipped rather than fatal, so the sweep continues on the other two
-   models with a narrower KV spread.
+1. Add your Hugging Face token to Colab Secrets under the name `HF_TOKEN`, with notebook
+   access enabled. It is read through `google.colab.userdata`, falling back to the
+   `HF_TOKEN` or `HUGGING_FACE_HUB_TOKEN` environment variables, and is never printed.
+   Without it, Llama-3.2-3B is skipped with a message rather than failing the run. The
+   sweep then covers two models instead of three, losing the paper's primary model and
+   three of its nine capacity points.
+2. Open `notebooks/AdaptiveKV-t4.ipynb` in Colab.
+3. Set `Runtime > Change runtime type > GPU`. The first code cell asserts a GPU is attached
+   and stops the run if not.
+4. Run all cells, in order. Do not run cells individually. Every `%%writefile` cell has to
+   execute or the verify step reports the missing file and stops.
+5. Allow the Drive mount when prompted, or dismiss it. Without Drive the checkpoints
+   download into the session and are fetched again next time.
 
 The sweep runs three models against four strategies, growing the cache until the GPU
 genuinely runs out of memory each time. Expect roughly 25 minutes on the default `fast`
